@@ -120,6 +120,10 @@ until `Store`. Any Parameter button cancels.
 
 ## Rules for scripts
 
+`pc88panel.py` encodes this document as data (`MENUS`) and plans press sequences that follow these
+rules: `python3 pc88panel.py plan TARGET [--from STATE] [--then enter] [--return]`. It refuses a
+destructive Enter (Replace, Delete, Reset) unless `--allow-destructive` is given.
+
 1. **Start every sequence from an anchor:** Internal Voices or MIDI Setups, then a Parameter button.
    Never assume the current menu position.
 2. **Count before Enter.** With Xmit Buttons on, the PC88 echoes every press it acts on. Read the

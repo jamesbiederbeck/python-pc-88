@@ -15,7 +15,7 @@ can be described as a group, not one by one.
 - **Naming:** "SysEx" is fine in prose. Don't use lowercase `sysex` in identifiers or file names
   (use names like `pc88messages.py` and `split_messages()`). The `.syx` extension is fine.
 - **No dependencies** beyond the Python 3.10+ standard library. Live use shells out to ALSA's `amidi`.
-- **Tests:** run `python3 -m unittest test_pc88messages` before committing. Tests that need real dumps
+- **Tests:** run `python3 -m unittest discover -p "test_*.py"` before committing. Tests that need real dumps
   (in `~/.local/share/pc88/dumps/`) must skip cleanly when the dumps are absent.
 - **Format claims:** FORMAT.md marks each field *confirmed* or *guess*. Only promote a field to
   confirmed with evidence (a diff of real dumps, or a write and read-back on the keyboard), and say
@@ -26,7 +26,8 @@ can be described as a group, not one by one.
 
 ## Working with the real keyboard
 
-Read UI-STATES.md before scripting button presses. Store > Delete has no confirmation and sits one
+Read UI-STATES.md before scripting button presses, and generate sequences with `pc88panel.plan()` (or
+`pc88panel.py plan`) instead of hand-writing them; keep `MENUS` in pc88panel.py in step with UI-STATES.md. Store > Delete has no confirmation and sits one
 `>>>` after Dump, and Global > Reset erases everything after two Enters. Start every press sequence
 from an anchor (Internal Voices or MIDI Setups) and end on one. Never send Store/Delete/Reset
 sequences, or `send` to a slot, without the user's explicit go-ahead naming the slot.

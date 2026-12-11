@@ -11,7 +11,8 @@ Files (any .syx with Setup WRITE messages, e.g. a "Dump all Setups" capture):
     pc88setups.py extract FILE SLOT -o OUT        copy one Setup out unchanged
 
 Live PC88 (amidi; port from --port, $PC88_PORT, or the only MIDI port):
-    pc88setups.py read SLOT -o OUT                select SLOT and dump it, using button SysEx
+    pc88setups.py read SLOT -o OUT                select SLOT and dump it with button SysEx planned by
+                                                  pc88panel (ends on the MIDI Setups anchor)
     pc88setups.py send FILE [--yes]               write the Setup(s) in FILE to the PC88
 
 Format notes: FORMAT.md. Only zone channel, program, key range and transpose are decoded;
@@ -30,8 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pc88messages as P  # noqa: E402
-
-BTN = {"setups": 0x52, "enter": 0x21, "store": 0x3E, "right": 0x57, **{f"k{n}": 0x15 + n for n in range(1, 10)}, "k0": 0x15}
+import pc88panel as panel  # noqa: E402
 
 
 # ---- helpers -----------------------------------------------------------------------------
@@ -66,12 +66,7 @@ def resolve_port(arg: str | None) -> str:
 
 
 def press(port: str, names: list[str], device: int, gap: float = 0.25) -> None:
-    for n in names:
-        for action in (1, 2):
-            msg = bytes([0xF0, 0x07, device & 0x7F, 0x30, 0x01, 0x02, 0x08, action, 0, 0, 0, BTN[n], 0xF7])
-            subprocess.run(["amidi", "-p", port, "-S", msg.hex()], check=True)
-            time.sleep(0.05)
-        time.sleep(gap)
+    panel.send_presses(port, names, device, gap)
 
 
 # ---- commands ----------------------------------------------------------------------------
@@ -152,9 +147,11 @@ def cmd_read(a):
         tmp = Path(td) / "cap.syx"
         rec = subprocess.Popen(["amidi", "-p", port, "-r", str(tmp), "-t", str(a.timeout)])
         time.sleep(0.5)
-        press(port, ["setups", *[f"k{c}" for c in str(a.slot)], "enter"], a.device)
+        select = panel.plan(f"setup:{a.slot}")                       # MIDI Setups, digits, Enter
+        dump = panel.plan("store.dump", select.end, then="enter", return_to="setups")
+        press(port, select.buttons, a.device)
         time.sleep(1.0)
-        press(port, ["store", "right", "right", "enter"], a.device)
+        press(port, dump.buttons, a.device)                            # Store >>> >>> Enter, then anchor
         rec.wait()
         msgs = [m for m in setup_messages(str(tmp)) if m.object_id == a.slot]
         if not msgs:
