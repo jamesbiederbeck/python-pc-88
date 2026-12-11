@@ -9,14 +9,28 @@ written to the keyboard and read back byte-identical.
 
 ## What's here
 
-| File | What |
-|---|---|
-| `pc88messages.py` | Dataclasses for Setup messages: decode, edit, re-encode (padding and checksum included) |
-| `pc88setups.py` | CLI: `list`, `show`, `verify`, `set`, `extract` on `.syx` files; `read` and `send` to a live PC88 |
-| `FORMAT.md` | The Setup SysEx format: what's confirmed, what's still a guess |
-| `buttons.json` | SysEx IDs for all 61 front-panel buttons and the Alpha wheel. The PC88 obeys them |
-| `test_pc88messages.py` | Tests. The ones that use real dumps skip if no dump is present |
-| `manual/` | Tools used to transcribe the manual to Markdown and check coverage. The transcription itself isn't included, since the manual is copyrighted |
+```
+python-pc-88/
+├── .gitignore              keeps the copyrighted manual text, caches and agent worktrees out of git
+├── README.md               this file
+├── AGENTS.md               instructions for coding agents working on this repo
+├── FORMAT.md               the Setup SysEx format: confirmed fields vs guesses, open questions
+├── UI-STATES.md            front-panel state machine: which button presses are safe, which destroy data
+├── pc88messages.py         library: Zone / Setup / SetupMessage dataclasses; decode, edit, re-encode
+│                           (7-bit packing, trailer bits and checksum included)
+├── pc88setups.py           CLI: list, show, verify, set, extract on .syx files; read and send on a live PC88
+├── test_pc88messages.py    tests (the ones that need real dumps skip when none is present)
+├── buttons.json            SysEx IDs for all 61 front-panel buttons and the Alpha wheel (the PC88 obeys them)
+├── examples/
+│   ├── make_examples.py    builds example Setups from a template dump (decoded fields only)
+│   └── syx/                ten generated Setups for slots 66-75, all-examples.syx, and a README
+│                           describing each one and what to finish on the panel
+└── manual/                 tools used to transcribe the manual to Markdown and check coverage
+    ├── assemble.py         joins the transcribed parts into one document
+    ├── coverage.py         word coverage of the transcription against the PDF text, per page
+    └── coverage_pages.py   stricter per-page check against each page's own section
+                            (the transcription itself isn't included: the manual is copyrighted)
+```
 
 ## Usage
 
