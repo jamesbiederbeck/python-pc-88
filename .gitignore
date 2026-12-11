@@ -3,3 +3,4 @@ __pycache__/
 # Transcribed Kurzweil manual: copyrighted text, kept local. Build tools are tracked.
 manual/*.md
 manual/parts/
+.claude/
