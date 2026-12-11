@@ -86,3 +86,88 @@ class Cli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Navigate(unittest.TestCase):
+    def test_always_starts_on_anchor(self):
+        for target in ("store.dump", "global.midi_in", "program", "setups", "internal_voices", "setup:12"):
+            p = Pn.navigate(target)
+            self.assertEqual(p.buttons[0], "setups", target)
+
+    def test_iv_anchor(self):
+        self.assertEqual(Pn.navigate("program", anchor="iv", return_to=None).buttons[0], "iv")
+
+    def test_dump_setup_sequence(self):
+        p = Pn.navigate("store.dump", setup=65, then="enter")
+        self.assertEqual(p.buttons, ["setups", "k6", "k5", "enter", "store", "right", "right", "enter", "setups"])
+
+    def test_no_current_state_parameter(self):
+        import inspect
+        self.assertNotIn("current", inspect.signature(Pn.navigate).parameters)
+
+    def test_refuses_destructive(self):
+        for t in ("store.delete", "store.replace", "global.reset"):
+            with self.assertRaises(Pn.UnsafeError):
+                Pn.navigate(t, setup=65 if t.startswith("store") else None, then="enter")
+
+    def test_allows_destructive_when_told(self):
+        p = Pn.navigate("store.delete", setup=65, then="enter", allow_destructive=True)
+        self.assertEqual(p.buttons[-2:], ["enter", "setups"])
+
+    def test_ends_on_anchor_or_stays(self):
+        self.assertEqual(Pn.navigate("store.dump").buttons[-1], "setups")
+        self.assertEqual(Pn.navigate("store.dump", return_to=None).end, Pn.parse_state("store.dump"))
+
+    def test_mode_target_not_doubled(self):
+        self.assertEqual(Pn.navigate("setups", return_to=None).buttons, ["setups"])
+        self.assertEqual(Pn.navigate("setup:7", return_to=None).buttons, ["setups", "k7", "enter"])
+
+    def test_bad_arguments(self):
+        with self.assertRaises(ValueError):
+            Pn.navigate("program", anchor="global")
+        with self.assertRaises(ValueError):
+            Pn.navigate("program", anchor="iv", setup=3)
+        with self.assertRaises(ValueError):
+            Pn.navigate("store.dump", setup=200)
+
+
+class Perform(unittest.TestCase):
+    def test_dump_action(self):
+        p = Pn.perform("store.dump", "enter", setup=65)
+        self.assertEqual(p.buttons, ["setups", "k6", "k5", "enter", "store", "right", "right", "enter", "setups"])
+
+    def test_starts_on_anchor_ends_on_anchor(self):
+        p = Pn.perform("velocity.offset", ["wheel:3"])
+        self.assertEqual((p.buttons[0], p.buttons[-1]), ("setups", "setups"))
+
+    def test_drift_into_delete_refused(self):
+        with self.assertRaises(Pn.UnsafeError):
+            Pn.perform("store.dump", "right enter", setup=65)
+
+    def test_global_change_needs_flag(self):
+        with self.assertRaises(Pn.UnsafeError):
+            Pn.perform("global.midi_in", ["wheel:1"])
+        self.assertIn("wheel:-1", Pn.perform("global.midi_in", ["wheel:-1"], allow_global=True).buttons)
+
+    def test_cursor_off_menu_refused(self):
+        with self.assertRaises(Pn.UnsafeError):
+            Pn.perform("store.delete", "right")
+        with self.assertRaises(Pn.UnsafeError):
+            Pn.perform("global.local_control", "left")
+
+    def test_unknown_state_blocks_further_presses(self):
+        with self.assertRaises(Pn.UnsafeError):
+            Pn.perform("program", "s3 enter")
+        # but an anchor right after an unmodelled press is fine
+        self.assertEqual(Pn.perform("program", "s3 setups", return_to=None).buttons[-1], "setups")
+
+    def test_setup_select_by_digits(self):
+        p = Pn.simulate("setups", ["k1", "k2", "enter"])
+        self.assertEqual(str(p.end), "setup:12")
+
+    def test_unknown_button_rejected(self):
+        with self.assertRaises(ValueError):
+            Pn.perform("program", "bogus")
+
+    def test_wheel_message_encoding(self):
+        self.assertTrue(Pn.WHEEL.match("wheel:-5") and not Pn.WHEEL.match("wheel:x"))

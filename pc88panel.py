@@ -6,12 +6,17 @@ Every Zone Parameter button jumps to its menu's entry item; Internal Voices and 
 menu. The planner only relies on those documented anchors and on `<<<` / `>>>` moving one item, never
 on cursor wrap-around (untested), and it refuses to end on a destructive Enter unless told to.
 
+For the keyboard, use `navigate()` / `go`: it always starts by pressing an anchor and never trusts a
+current state. `plan()` / `plan --from` (relative moves from a known state) is for offline analysis.
+
     python3 pc88panel.py states                         # menus, items and what Enter does at each
+    python3 pc88panel.py go store.dump --setup 65 --then enter   # SAFE DEFAULT: from an anchor, select 65,
+                                                        # dump it, end on the MIDI Setups anchor
+    python3 pc88panel.py --port hw:2,0,0 go setup:65 --send       # actually press the buttons
     python3 pc88panel.py plan store.dump                # presses to reach Store > Dump
     python3 pc88panel.py plan setup:65                  # select Setup 65
     python3 pc88panel.py plan store.dump --then enter --return   # dump, then go back to an anchor
     python3 pc88panel.py plan store.rename --from store.dump      # relative move from a known state
-    python3 pc88panel.py --port hw:2,0,0 plan setup:65 --send     # actually press the buttons
 
 Targets/states: `internal_voices`, `setups`, `setup:N`, `MENU` or `MENU.ITEM` (see `states`), and
 `unknown` (only as --from).
@@ -59,6 +64,7 @@ class Menu:
     entry: int = 0               # item the button lands on (Program opens on the voice, Bank is left of it)
     navigable: bool = True       # False: item positions not modelled, only the entry is reachable
     verified: bool = False       # item order confirmed on the keyboard (else: from the manual only)
+    entry_verified: bool = False  # the item its button opens on was confirmed on the keyboard (camera)
 
 
 def _items(names, enter=BUFFER):
@@ -68,10 +74,11 @@ def _items(names, enter=BUFFER):
 MENUS: dict[str, Menu] = {
     "midi_transmit": Menu("midi_transmit", _items(["channel", "destination", "bend_semitones", "bend_cents"])),
     "program": Menu("program", _items(["bank", "program", "entry_transmit", "bank_mode",
-                                       "prog_num_display", "prog_name_display"]), entry=1),
+                                       "prog_num_display", "prog_name_display"]), entry=1,
+                    entry_verified=True),   # opens on the program; Bank is one <<< to its left (camera)
     "key_range": Menu("key_range", _items(["low", "high", "note_map"])),
     "transpose": Menu("transpose", _items(["transposition"])),
-    "velocity": Menu("velocity", _items(["scale", "offset", "curve", "min", "max"])),
+    "velocity": Menu("velocity", _items(["scale", "offset", "curve", "min", "max"]), entry_verified=True),
     "controllers": Menu("controllers", _items(["wheel1_up"]), navigable=False),
     "arpeggiator": Menu("arpeggiator", _items(["active"]), navigable=False),
     "effects": Menu("effects", _items(["algorithm"]), navigable=False),
@@ -81,14 +88,14 @@ MENUS: dict[str, Menu] = {
         Item("rename", SAFE, "opens the name editor"),
         Item("dump", SAFE, "sends the Setup out MIDI"),
         Item("delete", DESTRUCTIVE, "erases the Setup, NO confirmation"),
-    ), verified=True),
+    ), verified=True, entry_verified=True),
     "global": Menu("global", (*_items(["local_control", "clock", "transmit_clock", "touch", "efx_chg_mode",
                                        "chg_setups", "setup_change_channel", "midi_in", "tuning", "recv_trans",
                                        "bank_sel_ctl", "all_notes_off", "general_midi", "device_id",
                                        "xmit_buttons", "xmit_rvb", "mem_avail"], GLOBAL),
                               Item("reset", DESTRUCTIVE, "asks Are You Sure?; a second Enter erases everything"),
                               Item("dump_all", SAFE, "sends every Setup out MIDI"),
-                              Item("midiscope", SAFE, "MIDI monitor on the display"))),
+                              Item("midiscope", SAFE, "MIDI monitor on the display")), entry_verified=True),
     "copy": Menu("copy", (Item("copy", SAFE, "copies the current Zone"),
                           Item("paste", BUFFER, "overwrites a Zone in the edit buffer"))),
 }
@@ -106,7 +113,7 @@ class State:
         if self.kind == "menu":
             return f"{self.menu}.{MENUS[self.menu].items[self.item].name}"
         if self.kind == "setup_play":
-            return f"setup:{self.setup}"
+            return f"setup:{self.setup or '?'}"
         return {"internal_voices": "internal_voices", "setup_select": "setups"}.get(self.kind, self.kind)
 
 
@@ -232,6 +239,156 @@ def plan(target: State | str, current: State | str = UNKNOWN, *, then: str | Non
     return p
 
 
+def navigate(target: State | str, *, anchor: str = "setups", setup: int | None = None,
+             then: str | None = None, allow_destructive: bool = False,
+             return_to: str | None = "setups") -> Plan:
+    """Adapter over `plan()` that only ever navigates *from an anchor*.
+
+    It takes no current state on purpose: the panel's real state is never trusted. The sequence always
+    starts by pressing `anchor` (MIDI Setups or Internal Voices, which leave any menu), optionally selects
+    Setup `setup` (digits + Enter), then reaches `target` with the menu's own button and single cursor
+    steps, presses Enter if `then="enter"` (destructive items refused unless `allow_destructive`), and
+    finishes on `return_to` (an anchor; pass None to stay at the target).
+
+    Use this for anything sent to the keyboard. Use `plan(..., current=...)` only for offline analysis.
+    """
+    if anchor not in ANCHORS:
+        raise ValueError(f"anchor must be one of {ANCHORS}")
+    target = parse_state(target) if isinstance(target, str) else target
+    if target.kind == "unknown":
+        raise ValueError("target can't be 'unknown'")
+    if setup is not None and not 1 <= setup <= 128:
+        raise ValueError("setup must be 1-128")
+    if setup is not None and anchor != "setups":
+        raise ValueError("selecting a Setup needs the 'setups' anchor")
+    if target.kind == "setup_play" and setup is not None and setup != target.setup:
+        raise ValueError("target Setup and setup= disagree")
+
+    anchor_state = State("internal_voices" if anchor == "iv" else "setup_select")
+    p = Plan([Step(anchor, anchor_state, "anchor: always pressed first; the current state is never trusted")])
+    here = anchor_state
+
+    def add(part: Plan) -> None:
+        # plan() presses the anchor itself for mode/Setup targets; don't press it twice in a row.
+        steps = part.steps
+        if steps and steps[0].button == p.steps[-1].button == anchor:
+            steps = steps[1:]
+        p.steps.extend(steps)
+
+    if setup is not None and target.kind != "setup_play":
+        sel = plan(State("setup_play", setup=setup), here)    # digits + Enter from the anchor
+        add(sel)
+        here = sel.end
+    add(plan(target, here, then=then, allow_destructive=allow_destructive, return_to=return_to))
+    return p
+
+
+# ---- actions: buttons pressed at a declared state -----------------------------------------------
+WHEEL = re.compile(r"wheel:([+-]?\d+)$")
+VALUE_BUTTONS = {"plus", "minus", "sign", *[f"k{n}" for n in range(10)]}
+MENU_BUTTONS = {m.button: name for name, m in MENUS.items()}
+ZONES = ("zone1", "zone2", "zone3", "zone4")
+
+
+def _press_effect(state: State, button: str, digits: str) -> tuple[State, str, str, str]:
+    """Model one press: (next state, effect class, note, digits typed so far). Unmodelled -> UNKNOWN."""
+    if button in ANCHORS:
+        return State("internal_voices" if button == "iv" else "setup_select"), SAFE, "anchor", ""
+    if button in MENU_BUTTONS:
+        name = MENU_BUTTONS[button]
+        return State("menu", name, MENUS[name].entry), SAFE, "opens the menu on its entry item", ""
+    if button == "panic":
+        return state, SAFE, "all notes off", digits
+    if state.kind == "unknown":
+        raise UnsafeError(f"'{button}' pressed while the panel state is unknown; only an anchor or a menu "
+                          "button may follow")
+    value = button in VALUE_BUTTONS or bool(WHEEL.match(button))
+    if state.kind == "menu":
+        mm = MENUS[state.menu]
+        if button in ("right", "left"):
+            if not mm.navigable:
+                raise UnsafeError(f"item positions in '{state.menu}' aren't modelled; cursor moves there are refused")
+            nxt = state.item + (1 if button == "right" else -1)
+            if not 0 <= nxt < len(mm.items):
+                raise UnsafeError(f"'{button}' at {state} would leave the menu's item list (wrap is untested)")
+            return State("menu", state.menu, nxt), SAFE, "", digits
+        if button == "enter":
+            it = mm.items[state.item]
+            return state, it.enter, it.note, ""
+        if value:
+            if state.menu == "global":
+                return state, GLOBAL, f"changes Global '{mm.items[state.item].name}' immediately", digits
+            if state.menu == "store":
+                return state, BUFFER, "changes which Setup slot Enter will act on", digits
+            return state, BUFFER, f"changes '{mm.items[state.item].name}' in the edit buffer", digits
+        if button in ZONES:
+            return state, BUFFER, "selects that zone (pressing a non-current zone twice mutes it)", digits
+        return UNKNOWN, BUFFER, f"'{button}' inside a menu isn't modelled", ""
+    if state.kind == "setup_select":
+        if button.startswith("k") and button in VALUE_BUTTONS:
+            return state, SAFE, "types a Setup number", digits + button[1:]
+        if button == "enter":
+            if digits and 1 <= int(digits) <= 128:
+                return State("setup_play", setup=int(digits)), SAFE, f"selects Setup {int(digits)}", ""
+            return UNKNOWN, SAFE, "Enter without a valid Setup number", ""
+        if re.fullmatch(r"s\d+", button):
+            return State("setup_play"), SAFE, "selects a Setup in the current group", ""
+        if button in ("prev", "next"):
+            return state, SAFE, "changes group", digits
+    if state.kind in ("setup_play", "internal_voices"):
+        if re.fullmatch(r"s\d+", button) or button in ("prev", "next"):
+            nxt = State("setup_play") if state.kind == "setup_play" else state
+            return nxt, SAFE, "selects a Setup/voice", ""
+        if button in (*ZONES, "solo"):
+            return state, BUFFER, "selects / mutes / solos a zone", digits
+        if button in ("reverb", "reverb_tone", "chorus"):
+            return state, BUFFER, "changes the effect (sends CC 83)", digits
+        if button in ("e", "f", "g"):
+            return state, BUFFER, "sends that button's assigned controller", digits
+        if value and state.kind == "internal_voices":
+            return state, SAFE, "voice selection by number / step", digits
+    return UNKNOWN, BUFFER, f"'{button}' at {state} isn't modelled", ""
+
+
+def simulate(start: State | str, buttons: list[str], *, allow_destructive: bool = False,
+             allow_global: bool = False) -> Plan:
+    """Steps for `buttons` pressed from `start`, refusing what the model can't vouch for."""
+    state = parse_state(start) if isinstance(start, str) else start
+    p, digits = Plan(), ""
+    for b in buttons:
+        if b not in BUTTONS and not WHEEL.match(b):
+            raise ValueError(f"unknown button '{b}' (names: {', '.join(sorted(BUTTONS))}, wheel:N)")
+        nxt, effect, note, digits = _press_effect(state, b, digits)
+        if effect == DESTRUCTIVE and not allow_destructive:
+            raise UnsafeError(f"'{b}' at {state} is destructive ({note}); needs allow_destructive "
+                              "(--allow-destructive) and the user's explicit go-ahead")
+        if effect == GLOBAL and not allow_global:
+            raise UnsafeError(f"'{b}' at {state} {note or 'changes a Global setting'}; needs allow_global "
+                              "(--allow-global)")
+        p.steps.append(Step(b, nxt, effect + (f": {note}" if note else "")))
+        state = nxt
+    return p
+
+
+def perform(state: State | str, buttons: list[str] | str, *, anchor: str = "setups", setup: int | None = None,
+            allow_destructive: bool = False, allow_global: bool = False,
+            return_to: str | None = "setups") -> Plan:
+    """Go to the declared `state` from an anchor (navigate), press `buttons` there (simulated and checked
+    first), then return to an anchor. Every keyboard action should go through this or navigate()."""
+    if isinstance(buttons, str):
+        buttons = buttons.split()
+    if not buttons:
+        raise ValueError("no buttons given")
+    p = navigate(state, anchor=anchor, setup=setup, return_to=None)
+    p.steps += simulate(p.end, buttons, allow_destructive=allow_destructive, allow_global=allow_global).steps
+    if return_to:
+        if return_to not in ANCHORS:
+            raise ValueError(f"return_to must be one of {ANCHORS}")
+        p.steps.append(Step(return_to, State("internal_voices" if return_to == "iv" else "setup_select"),
+                            "back to an anchor"))
+    return p
+
+
 # ---- sending ---------------------------------------------------------------------------------
 def button_message(button: str, action: int, device: int = 0) -> bytes:
     """action 1 = press, 2 = release."""
@@ -251,9 +408,19 @@ def resolve_port(arg: str | None) -> str:
 def send_presses(port: str, buttons: list[str], device: int = 0, gap: float = 0.25) -> None:
     """Press and release each button once, `gap` seconds apart (no retries: see UI-STATES.md)."""
     for b in buttons:
-        for action in (1, 2):
-            subprocess.run(["amidi", "-p", port, "-S", button_message(b, action, device).hex()], check=True)
-            time.sleep(0.05)
+        w = WHEEL.match(b)
+        if w:                                    # Alpha wheel: type 04, 0x40 + signed steps
+            n = int(w.group(1))
+            while n:
+                k = max(-63, min(63, n))
+                msg = bytes([0xF0, 0x07, device & 0x7F, 0x30, 0x01, 0x02, 0x08, 0x04, 0, 0, 0, 0x40 + k, 0xF7])
+                subprocess.run(["amidi", "-p", port, "-S", msg.hex()], check=True)
+                n -= k
+                time.sleep(0.06)
+        else:
+            for action in (1, 2):
+                subprocess.run(["amidi", "-p", port, "-S", button_message(b, action, device).hex()], check=True)
+                time.sleep(0.05)
         time.sleep(gap)
 
 
@@ -261,7 +428,8 @@ def send_presses(port: str, buttons: list[str], device: int = 0, gap: float = 0.
 def cmd_states(a):
     print("modes: internal_voices, setups, setup:N   (anchors: iv, setups)")
     for name, m in MENUS.items():
-        tag = "verified" if m.verified else "from manual"
+        tag = ("order verified" if m.verified else "order from manual") + \
+              ("; entry verified" if m.entry_verified else "")
         print(f"\n{name}  (button {m.button}; {tag}{'' if m.navigable else '; entry only'})")
         for i, it in enumerate(m.items):
             mark = "->" if i == m.entry else "  "
@@ -277,6 +445,34 @@ def cmd_plan(a):
     for s in p.steps:
         print(f"  {s.button:<14} -> {s.after}" + (f"   # {s.note}" if s.note else ""))
     print(f"buttons: {' '.join(p.buttons) or '(none)'}")
+    if a.send:
+        send_presses(resolve_port(a.port), p.buttons, a.device, a.gap / 1000)
+        print(f"sent {len(p.buttons)} presses")
+
+
+def cmd_go(a):
+    try:
+        p = navigate(a.target, anchor=a.anchor, setup=a.setup, then=a.then,
+                     allow_destructive=a.allow_destructive, return_to=None if a.stay else a.return_to)
+    except (ValueError, UnsafeError) as e:
+        sys.exit(f"refused: {e}")
+    for s in p.steps:
+        print(f"  {s.button:<14} -> {s.after}" + (f"   # {s.note}" if s.note else ""))
+    print(f"buttons: {' '.join(p.buttons)}")
+    if a.send:
+        send_presses(resolve_port(a.port), p.buttons, a.device, a.gap / 1000)
+        print(f"sent {len(p.buttons)} presses")
+
+
+def cmd_do(a):
+    try:
+        p = perform(a.state, a.buttons, anchor=a.anchor, setup=a.setup, allow_destructive=a.allow_destructive,
+                    allow_global=a.allow_global, return_to=None if a.stay else a.return_to)
+    except (ValueError, UnsafeError) as e:
+        sys.exit(f"refused: {e}")
+    for s in p.steps:
+        print(f"  {s.button:<14} -> {s.after}" + (f"   # {s.note}" if s.note else ""))
+    print(f"buttons: {' '.join(p.buttons)}")
     if a.send:
         send_presses(resolve_port(a.port), p.buttons, a.device, a.gap / 1000)
         print(f"sent {len(p.buttons)} presses")
@@ -299,6 +495,30 @@ def main(argv=None):
     p.add_argument("--send", action="store_true", help="press the buttons on the keyboard")
     p.add_argument("--gap", type=int, default=250, help="ms between presses")
     p.set_defaults(fn=cmd_plan)
+    p = sub.add_parser("go", help="presses from an anchor to TARGET (safe default for the keyboard)")
+    p.add_argument("target")
+    p.add_argument("--anchor", choices=list(ANCHORS), default="setups", help="anchor pressed first")
+    p.add_argument("--setup", type=int, help="select this Setup after the anchor (1-128)")
+    p.add_argument("--then", choices=["enter"], help="press Enter at the target")
+    p.add_argument("--allow-destructive", action="store_true", help="allow Enter on Replace/Delete/Reset")
+    p.add_argument("--return", dest="return_to", choices=list(ANCHORS), default="setups",
+                   help="anchor to finish on (default setups)")
+    p.add_argument("--stay", action="store_true", help="stay at the target instead of returning")
+    p.add_argument("--send", action="store_true", help="press the buttons on the keyboard")
+    p.add_argument("--gap", type=int, default=250, help="ms between presses")
+    p.set_defaults(fn=cmd_go)
+    p = sub.add_parser("do", help="go to STATE from an anchor, press BUTTONs there (checked), return")
+    p.add_argument("state", help="the state the buttons are meant for, e.g. store.dump, global.midi_in, setup:65")
+    p.add_argument("buttons", nargs="+", help="button names, or wheel:N for the Alpha wheel")
+    p.add_argument("--anchor", choices=list(ANCHORS), default="setups")
+    p.add_argument("--setup", type=int, help="select this Setup after the anchor (1-128)")
+    p.add_argument("--allow-destructive", action="store_true", help="allow Enter on Replace/Delete/Reset")
+    p.add_argument("--allow-global", action="store_true", help="allow changing a Global setting")
+    p.add_argument("--return", dest="return_to", choices=list(ANCHORS), default="setups")
+    p.add_argument("--stay", action="store_true", help="don't return to an anchor afterwards")
+    p.add_argument("--send", action="store_true", help="press the buttons on the keyboard")
+    p.add_argument("--gap", type=int, default=250, help="ms between presses")
+    p.set_defaults(fn=cmd_do)
     a = ap.parse_args(argv)
     a.fn(a)
 

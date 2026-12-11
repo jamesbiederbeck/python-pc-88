@@ -26,8 +26,12 @@ can be described as a group, not one by one.
 
 ## Working with the real keyboard
 
-Read UI-STATES.md before scripting button presses, and generate sequences with `pc88panel.plan()` (or
-`pc88panel.py plan`) instead of hand-writing them; keep `MENUS` in pc88panel.py in step with UI-STATES.md. Store > Delete has no confirmation and sits one
+Read UI-STATES.md before scripting button presses, and generate sequences with `pc88panel.navigate()` (or
+`pc88panel.py go`), which always starts from an anchor and never trusts a current state, instead of
+hand-writing them. To press buttons *at* a state, use `pc88panel.perform(state, buttons)` (or
+`pc88panel.py do STATE BUTTON...`): every action declares the state it's meant for, is simulated
+against the model before anything is sent, and ends on an anchor. When a press isn't modelled, extend
+`_press_effect` (with a test) instead of bypassing the check. Don't send `plan(..., current=...)` / `plan --from` sequences to the keyboard; keep `MENUS` in pc88panel.py in step with UI-STATES.md. Store > Delete has no confirmation and sits one
 `>>>` after Dump, and Global > Reset erases everything after two Enters. Start every press sequence
 from an anchor (Internal Voices or MIDI Setups) and end on one. Never send Store/Delete/Reset
 sequences, or `send` to a slot, without the user's explicit go-ahead naming the slot.

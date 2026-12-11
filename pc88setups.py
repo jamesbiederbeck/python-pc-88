@@ -147,11 +147,12 @@ def cmd_read(a):
         tmp = Path(td) / "cap.syx"
         rec = subprocess.Popen(["amidi", "-p", port, "-r", str(tmp), "-t", str(a.timeout)])
         time.sleep(0.5)
-        select = panel.plan(f"setup:{a.slot}")                       # MIDI Setups, digits, Enter
-        dump = panel.plan("store.dump", select.end, then="enter", return_to="setups")
-        press(port, select.buttons, a.device)
-        time.sleep(1.0)
-        press(port, dump.buttons, a.device)                            # Store >>> >>> Enter, then anchor
+        # One anchored sequence: MIDI Setups, digits, Enter (select), Store >>> >>> Enter (dump), MIDI Setups.
+        seq = panel.navigate("store.dump", setup=a.slot, then="enter").buttons
+        cut = seq.index("enter") + 1                                   # end of the Setup selection
+        press(port, seq[:cut], a.device)
+        time.sleep(1.0)                                                # let the Setup load before Store
+        press(port, seq[cut:], a.device)
         rec.wait()
         msgs = [m for m in setup_messages(str(tmp)) if m.object_id == a.slot]
         if not msgs:

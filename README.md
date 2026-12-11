@@ -20,7 +20,9 @@ python-pc-88/
 │                           (7-bit packing, trailer bits and checksum included)
 ├── pc88setups.py           CLI: list, show, verify, set, extract on .syx files; read and send on a live PC88
 ├── pc88panel.py            front-panel state machine (menus, items, what Enter does) and a planner that
-│                           emits safe button sequences between states; CLI: states, plan [--send]
+│                           emits safe button sequences; navigate() always starts from an anchor,
+│                           perform() runs checked button actions at a declared state;
+│                           CLI: states, go, do (keyboard-safe), plan (offline) [--send]
 ├── test_pc88messages.py    tests for the Setup format and pc88setups (real-dump tests skip when absent)
 ├── test_pc88panel.py       tests for the panel model and planner
 ├── buttons.json            SysEx IDs for all 61 front-panel buttons and the Alpha wheel (the PC88 obeys them)
@@ -45,7 +47,8 @@ python3 pc88setups.py show dump.syx 1
 python3 pc88setups.py set dump.syx 65 --zone 2 --channel 2 --program 17 --keys 21-59 -o split.syx
 python3 pc88setups.py --port hw:2,0,0 send split.syx    # writes Setup 65 on the keyboard (asks first)
 python3 pc88setups.py --port hw:2,0,0 read 65 -o back.syx
-python3 pc88panel.py plan store.dump --then enter --return   # safe presses to dump the current Setup
+python3 pc88panel.py go store.dump --setup 65 --then enter   # safe presses: anchor, select 65, dump, anchor
+python3 pc88panel.py do velocity.offset wheel:3              # an action at a declared state, checked first
 python3 -m unittest discover -p "test_*.py"
 ```
 

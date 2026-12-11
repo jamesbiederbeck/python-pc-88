@@ -118,10 +118,31 @@ until `Store`. Any Parameter button cancels.
 | Dump one / all Setups | Store `>>>` `>>>` Enter / Global … Dump all → Enter | no | 🟢 |
 | Move, change menu, change mode | cursors, Parameter buttons, IV, MIDI Setups, Cancel | — | 🟢 |
 
+## Validated on the keyboard (2026-12-10, camera on the display)
+
+Each sequence was sent with `pc88panel.py go/do --send` from an anchor, then the LCD was photographed.
+
+| Sequence | Display afterwards | Confirms |
+|---|---|---|
+| `iv` | `1:Internal Voice B02` | Internal Voices anchor |
+| `setups` (from Internal Voices or any menu) | `S065 MIDI Template` | MIDI Setups anchor leaves Velocity, Store, Global, Program; shows the current Setup (not a "waiting for a number" prompt) |
+| `setups velocity right×4 velocity` | `Vel Scale: 100 %` | a menu's button jumps to its entry item even from deep in the menu |
+| `setups k6 k5 enter store right right` | `Dump setup 65?` (Store LED) | Store order: Dump is two `>>>` from the entry (second confirmation) |
+| `setups global` | `Global Settings` / `Local Control: On` | Global opens on Local Control |
+| `setups program` / `… left` | `000 External Prog` / `Bank:0 (0/0)` | Program opens on the program item; Bank is one `<<<` left |
+
+Still untested: cursor wrap-around at menu ends; the order of Global items past Local Control; the
+Copy, Arpeggiator, Effects, Controllers and MIDI Receive menus. `pc88panel.py states` shows which menus
+have a verified entry item and order.
+
 ## Rules for scripts
 
 `pc88panel.py` encodes this document as data (`MENUS`) and plans press sequences that follow these
-rules: `python3 pc88panel.py plan TARGET [--from STATE] [--then enter] [--return]`. It refuses a
+rules. For buttons pressed at a state use `python3 pc88panel.py do STATE BUTTON...` (`perform()`): it
+simulates the presses first and refuses destructive Enters, Global changes (without `--allow-global`),
+cursor moves off a menu, and any press after one it can't model.
+To just reach a state use `python3 pc88panel.py go TARGET [--setup N] [--then enter]` (`navigate()`),
+which always starts by pressing an anchor and ends on one; `plan --from STATE` is for offline analysis. It refuses a
 destructive Enter (Replace, Delete, Reset) unless `--allow-destructive` is given.
 
 1. **Start every sequence from an anchor:** Internal Voices or MIDI Setups, then a Parameter button.
